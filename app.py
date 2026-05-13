@@ -12,11 +12,13 @@ st.title("分镜剧本 AI 生图工作流")
 
 # Constants for directories
 DATA_DIR = "data"
-GALLERY_DIR = "gallery"
-CHARACTERS_DIR = "characters"
+GALLERY_DIR = os.path.join(DATA_DIR, "gallery")
+CHARACTERS_DIR = os.path.join(DATA_DIR, "characters")
+SCRIPTS_DIR = os.path.join(DATA_DIR, "scripts")
+GALLERY_METADATA_FILE = os.path.join(GALLERY_DIR, "gallery_history.json")
 
 # Make sure directories exist
-for d in [DATA_DIR, GALLERY_DIR, CHARACTERS_DIR]:
+for d in [DATA_DIR, GALLERY_DIR, CHARACTERS_DIR, SCRIPTS_DIR]:
     os.makedirs(d, exist_ok=True)
 
 st.write("欢迎使用分镜AI生图工作流。")
@@ -32,6 +34,19 @@ def load_saved_characters():
                 if images:
                     chars.append({"name": char_name, "images": images})
     return chars
+
+def load_gallery_history():
+    if os.path.exists(GALLERY_METADATA_FILE):
+        try:
+            with open(GALLERY_METADATA_FILE, 'r', encoding='utf-8') as f:
+                return json.load(f)
+        except:
+            return []
+    return []
+
+def save_gallery_history():
+    with open(GALLERY_METADATA_FILE, 'w', encoding='utf-8') as f:
+        json.dump(st.session_state['gallery'], f, ensure_ascii=False)
 
 # Load existing script on startup
 def load_saved_script():
@@ -57,35 +72,49 @@ if 'characters' not in st.session_state:
 if 'script_data' not in st.session_state:
     st.session_state['script_data'] = load_saved_script()
 
-st.header("1. 角色设定上传")
+st.header("1. 角色库管理 (支持多角色历史记录)")
+
+# Reload characters from disk to ensure sync
+st.session_state['characters'] = load_saved_characters()
+
 col1, col2 = st.columns([1, 2])
-
 with col1:
+    st.subheader("新增角色")
     char_name = st.text_input("角色名", key="char_name_input")
+    if st.button("保存新角色"):
+        if char_name and st.session_state.get('char_images_input'):
+            char_dir = os.path.join(CHARACTERS_DIR, char_name)
+            os.makedirs(char_dir, exist_ok=True)
+            saved_paths = []
+            for img in st.session_state['char_images_input']:
+                path = os.path.join(char_dir, img.name)
+                with open(path, "wb") as f:
+                    f.write(img.getbuffer())
+                saved_paths.append(path)
+            
+            st.success(f"角色 {char_name} 设定已保存至角色库！")
+            st.session_state['characters'] = load_saved_characters() # Reload
+        else:
+            st.warning("请填写角色名并上传至少一张设定图。")
+
 with col2:
-    char_images = st.file_uploader("角色设定图 (可多选)", accept_multiple_files=True, type=['png', 'jpg', 'jpeg'], key="char_images_input")
+    char_images = st.file_uploader("拖曳上传角色设定图 (可多选)", accept_multiple_files=True, type=['png', 'jpg', 'jpeg'], key="char_images_input")
 
-if st.button("保存角色设定"):
-    if char_name and char_images:
-        char_dir = os.path.join(CHARACTERS_DIR, char_name)
-        os.makedirs(char_dir, exist_ok=True)
-        saved_paths = []
-        for img in char_images:
-            path = os.path.join(char_dir, img.name)
-            with open(path, "wb") as f:
-                f.write(img.getbuffer())
-            saved_paths.append(path)
-        
-        st.session_state['characters'].append({
-            "name": char_name,
-            "images": saved_paths
-        })
-        st.success(f"角色 {char_name} 设定已保存！")
-    else:
-        st.warning("请填写角色名并上传至少一张设定图。")
-
+st.divider()
+st.subheader("从历史角色库中选择出场角色")
 if st.session_state['characters']:
-    st.write("已保存角色：", ", ".join([c['name'] for c in st.session_state['characters']]))
+    char_names = [c['name'] for c in st.session_state['characters']]
+    selected_chars = st.multiselect("请选择要在本次分镜中出场的角色 (可多选)", options=char_names, default=char_names)
+    st.session_state['active_characters'] = [c for c in st.session_state['characters'] if c['name'] in selected_chars]
+    
+    st.write("当前选中的角色：")
+    cols = st.columns(min(len(selected_chars), 5) if selected_chars else 1)
+    for i, char in enumerate(st.session_state['active_characters']):
+        with cols[i % len(cols)]:
+            st.image(char['images'][0], caption=char['name'], use_column_width=True)
+else:
+    st.info("角色库为空，请先上传并保存角色。")
+    st.session_state['active_characters'] = []
 
 
 st.header("2. 分镜脚本上传")
@@ -293,7 +322,7 @@ if 'current_shot_index' not in st.session_state:
 if 'is_running' not in st.session_state:
     st.session_state['is_running'] = False
 if 'gallery' not in st.session_state:
-    st.session_state['gallery'] = []
+    st.session_state['gallery'] = load_gallery_history()
 if 'current_prompt' not in st.session_state:
     st.session_state['current_prompt'] = ""
 if 'current_image' not in st.session_state:
@@ -332,7 +361,7 @@ def process_current_shot():
     
     # 2. Storyboard Prompt
     if not st.session_state.get('current_prompt'):
-        st.session_state['current_prompt'] = mock_generate_storyboard_prompt(shot, st.session_state['characters'])
+        st.session_state['current_prompt'] = mock_generate_storyboard_prompt(shot, st.session_state.get('active_characters', []))
     
     st.text_area("当前提示词 (可修改)", value=st.session_state['current_prompt'], key="editable_prompt", height=300)
     
@@ -356,6 +385,7 @@ def process_current_shot():
                 "image": st.session_state['current_image'],
                 "model": "Draft Mock"
             })
+            save_gallery_history()
             # Generate transition image if applicable
             if transition_desc:
                 st.session_state['current_transition_image'] = mock_generate_image(st.session_state['current_transition_prompt'], "Draft Mock")
@@ -366,6 +396,7 @@ def process_current_shot():
                     "image": st.session_state['current_transition_image'],
                     "model": "Draft Mock"
                 })
+                save_gallery_history()
             st.rerun()
     
     if st.session_state.get('current_image'):
@@ -391,6 +422,7 @@ def process_current_shot():
                     "image": st.session_state['current_image'],
                     "model": "Draft Mock (Retry)"
                 })
+                save_gallery_history()
                 
                 if transition_desc:
                     st.session_state['current_transition_prompt'] = st.session_state.get('editable_trans_prompt', st.session_state['current_transition_prompt'])
@@ -402,6 +434,7 @@ def process_current_shot():
                         "image": st.session_state['current_transition_image'],
                         "model": "Draft Mock (Retry)"
                     })
+                    save_gallery_history()
                 st.rerun()
         with col2:
             if st.button("🌟 满意，调用 Imagen 3 高清精绘 (消耗额度)"):
@@ -414,6 +447,7 @@ def process_current_shot():
                     "image": st.session_state['current_image'],
                     "model": "Imagen 3"
                 })
+                save_gallery_history()
                 
                 if transition_desc:
                     st.session_state['current_transition_prompt'] = st.session_state.get('editable_trans_prompt', st.session_state['current_transition_prompt'])
@@ -425,6 +459,7 @@ def process_current_shot():
                         "image": st.session_state['current_transition_image'],
                         "model": "Imagen 3"
                     })
+                    save_gallery_history()
                 st.rerun()
         with col3:
             if st.button("检查无误，下一镜"):
@@ -454,4 +489,5 @@ if st.session_state.get('gallery'):
                     file_name=os.path.basename(item['image']),
                     mime="image/png"
                 )
+
 
